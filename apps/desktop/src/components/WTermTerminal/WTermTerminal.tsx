@@ -3,16 +3,18 @@ import { useStore } from '@nanostores/react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   createWTermHandle,
   type WTermHandle,
 } from '@/components/WTermTerminal/wterm-terminal.handle'
 import { installKeyCapture } from '@/components/WTermTerminal/wterm-terminal.keys'
+import { publishRowHeight } from '@/components/WTermTerminal/wterm-terminal.rows'
 import {
   coreThemeHex,
   terminalTheme,
 } from '@/components/WTermTerminal/wterm-terminal.themes'
+import { TERMINAL_PADDING } from '@/constants/layout'
 import { $activeSearch } from '@/modules/stores/$activeSearch'
 import { $fontSize } from '@/modules/stores/$fontSize'
 
@@ -54,6 +56,7 @@ export const WTermTerminal = React.memo(function WTermTerminal({
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<WTerm | null>(null)
   const fontSize = useStore($fontSize)
+  const [failed, setFailed] = useState(false)
 
   const onReadyRef = useRef(onReady)
   const onDataRef = useRef(onData)
@@ -87,7 +90,8 @@ export const WTermTerminal = React.memo(function WTermTerminal({
     // radius and a large drop shadow. Inside a pane that reads as a
     // floating panel, and on the light theme the shadow draws a grey
     // halo along the edges.
-    host.style.padding = '10px 10px 2px'
+    // No top padding: the drag strip above the terminal holds that gap.
+    host.style.padding = `${TERMINAL_PADDING.top}px ${TERMINAL_PADDING.side}px ${TERMINAL_PADDING.bottom}px`
     host.style.borderRadius = '0'
     host.style.boxShadow = 'none'
     // wterm defines these variables on its own root, so inherited values
@@ -183,7 +187,10 @@ export const WTermTerminal = React.memo(function WTermTerminal({
         cursorBlink: true,
         renderingPaused: !isActiveRef.current,
         onData: (data) => onDataRef.current(data),
-        onResize: (cols, rows) => onResizeRef.current(cols, rows),
+        onResize: (cols, rows) => {
+          onResizeRef.current(cols, rows)
+          publishRowHeight(container, isActiveRef.current)
+        },
       })
       await term.init()
       if (disposed) {
@@ -198,6 +205,9 @@ export const WTermTerminal = React.memo(function WTermTerminal({
       // and found a null ref. This covers the terminal whose pane was
       // shown before it finished loading.
       if (isActiveRef.current) term.fit()
+      requestAnimationFrame(() =>
+        publishRowHeight(container, isActiveRef.current),
+      )
 
       onReadyRef.current(
         createWTermHandle({
@@ -208,8 +218,9 @@ export const WTermTerminal = React.memo(function WTermTerminal({
     }
 
     boot().catch((err: unknown) => {
-      // biome-ignore lint/suspicious/noConsole: a failed core load leaves an empty pane, which needs a breadcrumb in devtools
+      // biome-ignore lint/suspicious/noConsole: the pane only says it failed, so devtools keeps the cause
       console.error('[WTermTerminal] wterm boot failed:', err)
+      if (!disposed) setFailed(true)
     })
 
     return () => {
@@ -239,7 +250,10 @@ export const WTermTerminal = React.memo(function WTermTerminal({
     //
     // Deferred by a frame because the pane is still `display: none` while
     // this effect runs; the box it has to measure exists on the next one.
-    const frame = requestAnimationFrame(() => termRef.current?.fit())
+    const frame = requestAnimationFrame(() => {
+      termRef.current?.fit()
+      publishRowHeight(containerRef.current, true)
+    })
     return () => cancelAnimationFrame(frame)
   }, [isActive])
 
@@ -265,18 +279,32 @@ export const WTermTerminal = React.memo(function WTermTerminal({
       `${fontSize}px`,
     )
     termRef.current?.fit()
+    const frame = requestAnimationFrame(() =>
+      publishRowHeight(containerRef.current, isActiveRef.current),
+    )
+    return () => cancelAnimationFrame(frame)
   }, [fontSize])
 
   return (
-    <div
-      ref={containerRef}
-      className={className ?? 'h-full min-h-0 w-full'}
-      style={
-        {
-          '--terminal-user-font-size': `${fontSize}px`,
-          '--term-line-height': '1.2',
-        } as React.CSSProperties
-      }
-    />
+    <>
+      <div
+        ref={containerRef}
+        className={className ?? 'h-full min-h-0 w-full'}
+        style={
+          {
+            '--terminal-user-font-size': `${fontSize}px`,
+            '--term-line-height': '1.2',
+          } as React.CSSProperties
+        }
+      />
+      {failed && (
+        <p
+          role="alert"
+          className="text-body text-fg-2 absolute inset-x-0 top-0 px-2.5 pt-2.5"
+        >
+          This terminal couldn't start. Close the tab and open a new one.
+        </p>
+      )}
+    </>
   )
 })

@@ -18,16 +18,21 @@ mod mod_engine;
 #[doc(hidden)]
 pub use mod_engine::{CwdTable, ModEngineHandle};
 mod notifications;
+pub mod program_resume;
+pub mod program_status;
 pub mod push;
 // pub so integration tests can construct a bare PtyMap without a full
 // PtyHandle harness (tests only need the map's shape for ServerState).
 pub mod pty_manager;
 pub mod session_label;
 mod shell_integration;
+pub mod resume_job;
+mod spawn_cwd;
 // pub so integration tests can drive a SidecarClient instance directly
 // without going through the full Tauri startup path.
 pub mod sidecar_client;
 mod host_env;
+pub mod process_env;
 #[cfg(target_os = "linux")]
 mod linux_path;
 // pub for the same reason — tests construct StreamHub directly.
@@ -57,13 +62,15 @@ pub mod mdns;
 // 127.0.0.1:0 with an in-process client).
 mod usage;
 pub mod wss_server;
+mod window_drag;
 
-use hook_config::ensure_hooks_installed;
+use hook_config::{ensure_hooks_installed, migrate_away_from_hooks};
 use hook_server::start_hook_server;
 use mod_engine::{
     ModEngine,
     mods::{
         AgentIdentityMod,
+        AgentSessionMod,
         AgentStateMod,
         DirTrackerMod,
         GitMonitorMod,
@@ -74,13 +81,13 @@ use mod_engine::{
 use notifications::NotificationService;
 use shell_integration::setup_shell_integration;
 use tauri::Manager;
-// macOS uses events for native menu actions and the application quit guard.
-#[cfg(target_os = "macos")]
+// The tray quit is handed to the frontend as an event, same as the native
+// menu actions and the application quit guard.
 use tauri::Emitter;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
 #[cfg(target_os = "macos")]
-use tauri::menu::{MenuBuilder, SubmenuBuilder};
-#[cfg(all(target_os = "macos", not(feature = "dev-instance")))]
-use tauri::menu::MenuItemBuilder;
+use tauri::menu::SubmenuBuilder;
+use tauri::tray::TrayIconBuilder;
 use auth_stub::AuthStub;
 use pairing::{PairedTokens, PairingWindow};
 use projects_cache::ProjectsCache;
@@ -185,6 +192,104 @@ fn build_tls_sans() -> Vec<String> {
     sans
 }
 
+/// Hands a decided viewport to the real PTY. Resize has three consumers
+/// that have to stay in lockstep: the master's winsize, the mod engine,
+/// and the sidecar's shadow terminal. The hub owns the third, so this owns
+/// the first two and nothing else gets to call them.
+struct PtyViewportSink {
+    pty_map: PtyMap,
+    mod_handle: ModEngineHandle,
+}
+
+impl stream_hub::ViewportSink for PtyViewportSink {
+    fn apply(&self, tab_id: &str, viewport: stream_hub::Viewport) {
+        {
+            let map = self.pty_map.lock().expect("pty_map lock poisoned");
+            if let Some(handle) = map.get(tab_id) {
+                if let Err(e) = handle.master.resize(portable_pty::PtySize {
+                    rows: viewport.rows,
+                    cols: viewport.cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                }) {
+                    eprintln!("[viewport] resize {tab_id} failed: {e}");
+                }
+            }
+        } // Lock released before dispatching to the MOD engine.
+        self.mod_handle
+            .on_resize(tab_id, viewport.cols, viewport.rows);
+    }
+}
+
+
+/// Bring the main window back into view. The close button now hides it, so
+/// every route that wants the user's attention has to say so.
+fn show_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        eprintln!("[tray] cannot show: main window is missing");
+        return;
+    };
+    if let Err(error) = window.show() {
+        eprintln!("[tray] failed to show main window: {error}");
+    }
+    if let Err(error) = window.set_focus() {
+        eprintln!("[tray] failed to focus main window: {error}");
+    }
+    // Coming back into view is the desktop saying it is the surface being
+    // looked at, so it takes the terminal width back from whatever phone
+    // last claimed it. `set_focus` above usually raises a Focused event
+    // that does the same thing; this covers the platforms and the races
+    // where it does not.
+    if let Some(hub) = app.try_state::<Arc<StreamHub>>() {
+        hub.reclaim_local_viewports();
+    }
+}
+
+/// Menu-bar presence, so a window put away by its close button is still
+/// reachable.
+///
+/// Quit goes back out to the frontend rather than exiting here: it is the
+/// only action that can kill running agents, and the answer to "is anything
+/// running" lives in the webview. The window is shown first because a
+/// confirmation dialog drawn behind a hidden window asks nobody.
+fn install_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let show = MenuItemBuilder::with_id("tray-show", "Show Agent Terminal").build(app)?;
+    let quit = MenuItemBuilder::with_id("tray-quit", "Quit Agent Terminal…").build(app)?;
+    let menu = MenuBuilder::new(app).items(&[&show, &quit]).build()?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-show" => show_main_window(app),
+            "tray-quit" => {
+                // Showing the window is what this route owed the user,
+                // and it is done above. Whether to ask before quitting is
+                // the frontend's call, and it depends on there being work
+                // to lose rather than on which menu item was clicked.
+                show_main_window(app);
+                let _ = app.emit("app://quit-requested", ());
+            }
+            _ => {}
+        });
+    // The bundle icon rather than a monochrome template image. A proper
+    // macOS template asset is a follow-up, not a reason to ship no tray.
+    // Without a bundle (a `cargo run` dev build) there is no icon, and a
+    // tray item carrying neither icon nor title is zero-width, so it
+    // exists but cannot be clicked. The title keeps it reachable.
+    match app.default_window_icon().cloned() {
+        Some(icon) => builder = builder.icon(icon),
+        None => builder = builder.title("AT"),
+    }
+    // `build` hands back the tray, and dropping that value removes the
+    // status item again, which looks exactly like a tray that was never
+    // installed: no error, no icon. Hand it to the app so it outlives
+    // this function.
+    let tray = builder.build(app)?;
+    app.manage(tray);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let pty_map: PtyMap = Arc::new(Mutex::new(HashMap::new()));
@@ -254,6 +359,14 @@ pub fn run() {
                 eprintln!("[agent-terminal] menu setup failed: {e}");
             }
 
+            window_drag::install(app.handle());
+
+            // Without this the close button would put the window somewhere
+            // with no way back, so a failure here is logged loudly.
+            if let Err(e) = install_tray(app) {
+                eprintln!("[agent-terminal] tray setup failed: {e}");
+            }
+
             // Forward the "Check for Updates…" menu click to the renderer
             // as a `menu:check-for-updates` event. The renderer's
             // checkForUpdate() handler drives the rest of the flow.
@@ -269,9 +382,18 @@ pub fn run() {
                 eprintln!("[agent-terminal] shell integration setup failed: {e}");
             }
 
+            // Resume rules are read off the main thread, at launch and
+            // whenever the file changes.
+            agents::rules::spawn_watcher();
+
             // Silently install/verify agent hook configs at every launch.
             // Runs in the background — never blocks startup, never crashes the app.
             tauri::async_runtime::spawn(ensure_hooks_installed());
+
+            // Retire the hook entries of the agents that now report their own
+            // state over OSC 7501. One pass per install, same background
+            // contract as the installer.
+            tauri::async_runtime::spawn(migrate_away_from_hooks());
 
             // Notification service — single owner of OS notifications.
             // Backend swaps at compile time: tauri-plugin-notification in dev
@@ -285,6 +407,7 @@ pub fn run() {
                 .with_mod(DirTrackerMod::new())
                 .with_mod(ProcessTrackerMod::new())
                 .with_mod(AgentIdentityMod::new())
+                .with_mod(AgentSessionMod::new())
                 .with_mod(ShellProcessMod::new())
                 .with_mod(GitMonitorMod::new())
                 .with_mod(AgentStateMod::new().with_notifications(notification_service.clone()));
@@ -315,8 +438,13 @@ pub fn run() {
             // threads have a stable broadcast target; the sidecar passed in
             // is the optional bit. State<'_, Arc<StreamHub>> is the handle
             // Tauri commands grab.
-            let hub = StreamHub::new(sidecar);
+            let viewport_sink = Arc::new(PtyViewportSink {
+                pty_map: Arc::clone(&pty_map_for_setup),
+                mod_handle: mod_engine_handle.clone(),
+            });
+            let hub = StreamHub::new(sidecar, viewport_sink);
             let hub_for_wss = Arc::clone(&hub);
+            let hub_for_focus = Arc::clone(&hub);
             app.manage(hub);
 
             // Projects cache: replaces the pre-Phase-A ProjectRegistry.
@@ -398,22 +526,21 @@ pub fn run() {
                             .map(|(fp, _)| fp.clone());
 
                         // Paired-tokens + pairing-window shared handles.
-                        // Load or init the Keychain-backed map; dev
-                        // namespace so a dev build does not read prod
-                        // paired devices.
+                        // Dev namespace so a dev build does not read prod
+                        // paired devices. Nothing here touches the
+                        // Keychain: a read that raises a prompt on the
+                        // main thread keeps the window from ever painting,
+                        // so the load runs on its own thread, and only
+                        // when a phone may be paired.
                         let dev_ns = cfg!(feature = "dev-instance");
-                        let paired_tokens = match PairedTokens::load(dev_ns) {
-                            Ok(pt) => Arc::new(pt),
-                            Err(e) => {
-                                eprintln!(
-                                    "[wss] paired tokens load failed: {e}. \
-                                     Starting with an empty in-memory store."
-                                );
-                                Arc::new(PairedTokens::new_ephemeral())
-                            }
-                        };
+                        let paired_tokens = Arc::new(PairedTokens::open_keychain(dev_ns, &dir));
+                        if paired_tokens.needs_startup_load() {
+                            paired_tokens.begin_load();
+                        }
                         let pairing_window = Arc::new(PairingWindow::new());
                         let paired_conns = Arc::new(PairedConnMap::new());
+                        let pairing_approvals = Arc::new(pairing::PairingApprovals::new());
+                        let mobile_tab_subs = Arc::new(wss_server::MobileTabSubscriptions::new());
 
                         // Phone escalation. Lives here rather than beside
                         // NotificationService because it needs the paired
@@ -454,6 +581,8 @@ pub fn run() {
                             app.manage(Arc::clone(&paired_tokens));
                             app.manage(Arc::clone(&pairing_window));
                             app.manage(Arc::clone(&paired_conns));
+                            app.manage(Arc::clone(&pairing_approvals));
+                            app.manage(Arc::clone(&mobile_tab_subs));
                             app.manage(auth);
                             break 'wss_setup;
                         }
@@ -533,6 +662,8 @@ pub fn run() {
                         app.manage(Arc::clone(&paired_tokens));
                         app.manage(Arc::clone(&pairing_window));
                         app.manage(Arc::clone(&paired_conns));
+                        app.manage(Arc::clone(&pairing_approvals));
+                        app.manage(Arc::clone(&mobile_tab_subs));
 
                         let server_state = Arc::new(ServerState {
                             hub: hub_for_wss,
@@ -546,6 +677,8 @@ pub fn run() {
                             paired_tokens,
                             pairing_window,
                             paired_conns,
+                            pairing_approvals,
+                            mobile_tab_subs,
                             push: Some(push_service),
                         });
                         app.manage(auth);
@@ -596,6 +729,14 @@ pub fn run() {
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::Focused(focused) = event {
                         svc.set_app_focus(*focused);
+                        // Focus is also a claim on the terminal width.
+                        // Only the gain: losing focus must hand nothing to
+                        // a phone nobody is holding, or an agent's
+                        // full-screen frame reflows on every window
+                        // switch.
+                        if *focused {
+                            hub_for_focus.reclaim_local_viewports();
+                        }
                     }
                 });
             }
@@ -605,6 +746,7 @@ pub fn run() {
         .manage(pty_map)
         .invoke_handler(tauri::generate_handler![
             commands::open_tab,
+            commands::resume_tab,
             commands::write_pty,
             commands::resize_pty,
             commands::close_tab,
@@ -620,6 +762,9 @@ pub fn run() {
             commands::get_pairing_qr_payload,
             commands::list_paired_devices,
             commands::revoke_paired_device,
+            commands::respond_pairing_approval,
+            commands::list_active_mobile_tabs,
+            window_drag::arm_window_drag,
             notifications::notif_set_projects,
             notifications::notif_set_active_tab,
             notifications::notif_set_app_focus,
@@ -675,8 +820,19 @@ pub fn run() {
                         return;
                     }
                     api.prevent_exit();
+                    // The window may be hidden: the close button puts it
+                    // away rather than ending the session. A confirmation
+                    // dialog nobody can see is the whole trap here.
+                    show_main_window(app);
                     let _ = app.emit("app://quit-requested", ());
                 }
+                // Clicking the dock icon with every window hidden. Without
+                // this the only way back in would be the tray.
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => show_main_window(app),
                 tauri::RunEvent::Exit => {
                     app.state::<usage::UsageService>().stop();
                 }

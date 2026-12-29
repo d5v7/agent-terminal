@@ -43,6 +43,12 @@ function resolveGoogleServicesFile(): string | undefined {
 
 const googleServicesFile = resolveGoogleServicesFile()
 
+const JETBRAINS_MONO = [
+  { path: './assets/fonts/JetBrainsMono-Regular.ttf', weight: 400 },
+  { path: './assets/fonts/JetBrainsMono-Medium.ttf', weight: 500 },
+  { path: './assets/fonts/JetBrainsMono-SemiBold.ttf', weight: 600 },
+]
+
 const config: ExpoConfig = {
   name: 'Agent Terminal',
   slug: 'companion',
@@ -57,7 +63,10 @@ const config: ExpoConfig = {
     // `com.daniakash.agent-terminal` as its bundle id, and on Apple that is
     // a real collision.
     bundleIdentifier: `com.daniakash.agent-terminal.companion${suffix}`,
-    supportsTablet: false,
+    // iPad runs an iPhone-only app in a small compatibility window, which
+    // is what this app was doing. The terminal already resizes with its
+    // container, so the larger canvas needs no separate layout.
+    supportsTablet: true,
     buildNumber,
     infoPlist: {
       NSAppTransportSecurity: {
@@ -70,6 +79,12 @@ const config: ExpoConfig = {
       // and keystrokes still never leave.
       NSLocalNetworkUsageDescription:
         'Agent Terminal connects to your desktop over your local Wi-Fi to stream terminal output. Your terminal output and keystrokes never leave your network.',
+      // Every cryptographic operation here is Apple's own: URLSession for
+      // TLS, CryptoKit and expo-crypto for SHA-256, Keychain for storage.
+      // Nothing proprietary and no bundled crypto library, so the use is
+      // exempt. Declaring it in the binary stops App Store Connect asking
+      // on every upload, which is what keeps the release scriptable.
+      ITSAppUsesNonExemptEncryption: false,
     },
   },
   android: {
@@ -112,18 +127,35 @@ const config: ExpoConfig = {
         // monochrome layer rather than adding a near-identical asset.
         icon: './assets/android-icon-monochrome.png',
         color: '#0e0f10',
+        // Decides which APNs environment Expo registers the token
+        // against, and TestFlight is production. Set explicitly rather
+        // than relying on Xcode to rewrite the entitlement during export:
+        // the plugin's own default is `development`, and a build that
+        // ships it registers a sandbox token and then receives nothing,
+        // with no error anywhere. The iOS lane asserts the shipped value
+        // because this key is undocumented and could become a no-op.
+        mode: isProd ? 'production' : 'development',
       },
     ],
     'expo-secure-store',
-    'expo-font',
+    // Chrome mono, matching the desktop's JetBrains Mono. React Native
+    // resolves one family name, not a stack, so three static faces share
+    // the family "JetBrains Mono" and fontWeight picks the face: iOS reads
+    // the family from the files, Android from this XML family.
+    [
+      'expo-font',
+      {
+        ios: { fonts: JETBRAINS_MONO.map((face) => face.path) },
+        android: {
+          fonts: [
+            { fontFamily: 'JetBrains Mono', fontDefinitions: JETBRAINS_MONO },
+          ],
+        },
+      },
+    ],
     // Required from SDK 58 onward. `expo install --fix` could not add it
     // itself because this config is dynamic, so it is listed by hand.
     'expo-status-bar',
-    // Bundles the Lucide font into the binary instead of leaving it to
-    // expo-font's runtime loader. Expo's guidance is to list the icon
-    // package itself here and never to point the expo-font plugin at a
-    // path inside node_modules, which fails the build.
-    '@react-native-vector-icons/lucide',
     [
       'expo-camera',
       {

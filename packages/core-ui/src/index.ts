@@ -2,7 +2,9 @@ export {
   agentArt,
   deriveTabVisual,
   doneExpiresAt,
+  glyphLabel,
   hasDangerFlag,
+  markInk,
 } from './agent/agent.helpers'
 export { AGENT_MARKS } from './agent/agent.marks'
 export {
@@ -12,9 +14,12 @@ export {
 } from './agent/agent.registry'
 export {
   type AgentArt,
+  type AgentBlockedKind,
   type AgentBrand,
+  type AgentChildReport,
   type AgentGlyphState,
   type AgentMark,
+  type AgentReport,
   type AgentVisual,
   DONE_LINGER_MS,
   type ShellDot,
@@ -23,6 +28,7 @@ export {
   type WireTabState,
 } from './agent/agent.types'
 export {
+  abbreviatePath,
   cwdBasename,
   makeTabKey,
   rawTabId,
@@ -34,6 +40,14 @@ export {
   orderByRecency,
   toRecentRows,
 } from './sessions/session.order'
+export {
+  childLabel,
+  childStatus,
+  childVisual,
+  PREVIEW_CHILDREN,
+  previewChildren,
+  previewStatus,
+} from './sessions/session.preview'
 export {
   isSessionView,
   SESSION_VIEW_KEY,
@@ -50,3 +64,30 @@ export {
   TERMINAL_TRAILING_CHARS,
   TERMINAL_URL_PATTERN,
 } from './terminal/terminal-links'
+export {
+  COLOR_ROLES,
+  type ColorRoles,
+  composite,
+  contrastRatio,
+  coreThemeHex,
+  ELEVATION,
+  elevationShadow,
+  FONT_FAMILIES,
+  FONT_WEIGHTS,
+  LAYOUT,
+  MOBILE_ADAPTATIONS,
+  MOTION,
+  oklchToSrgbHex,
+  PRIMARY_OKLCH,
+  parseColor,
+  RADIUS,
+  relativeLuminance,
+  rgbHex,
+  STATUS,
+  type StatusColors,
+  TERMINAL_THEMES,
+  type TerminalPalette,
+  type Theme,
+  TYPE_SCALE,
+  type TypeStep,
+} from './tokens'

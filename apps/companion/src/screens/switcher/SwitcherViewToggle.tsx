@@ -2,12 +2,12 @@ import type { SessionView } from '@agent-terminal/core-ui'
 import { Pressable, Text, View } from 'react-native'
 
 const OPTIONS: Array<{ value: SessionView; label: string }> = [
-  { value: 'workspaces', label: 'Workspaces' },
+  { value: 'workspaces', label: 'Projects' },
   { value: 'recent', label: 'Recent' },
 ]
 
 /**
- * Segmented Workspaces / Recent switch, the phone's copy of the
+ * Segmented Projects / Recent switch, the phone's copy of the
  * sidebar's `SidebarViewToggle`.
  *
  * Each button is self-labelled and carries its own `selected` state,
@@ -22,7 +22,7 @@ export function SwitcherViewToggle({
   onChange: (view: SessionView) => void
 }) {
   return (
-    <View className="bg-muted flex-row gap-0.5 rounded-lg p-0.5">
+    <View className="border-border bg-selected h-8 flex-row gap-0.5 rounded-sm border p-0.5">
       {OPTIONS.map((opt) => {
         const active = view === opt.value
         return (
@@ -31,13 +31,16 @@ export function SwitcherViewToggle({
             onPress={() => onChange(opt.value)}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
-            className={`flex-1 items-center rounded-md px-3 py-1.5 ${
-              active ? 'bg-background' : ''
+            // The track is 32pt; the slack above and below brings each
+            // segment to the 44pt minimum target.
+            hitSlop={{ top: 6, bottom: 6 }}
+            className={`flex-1 items-center justify-center rounded-xs px-2 ${
+              active ? 'bg-surface-0 shadow-sm' : ''
             }`}
           >
             <Text
-              className={`text-xs ${
-                active ? 'text-foreground font-medium' : 'text-muted-foreground'
+              className={`text-label font-medium ${
+                active ? 'text-fg-1' : 'text-fg-2'
               }`}
             >
               {opt.label}

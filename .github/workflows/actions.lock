@@ -16,16 +16,19 @@ workflows:
     '.github/workflows/companion-android-release.yml':
         - 'actions/cache@v4.3.0'
         - 'actions/checkout@v4.4.0'
-        - 'actions/download-artifact@v4.3.0'
         - 'actions/setup-java@v4.9.1'
-        - 'actions/upload-artifact@v4.6.2'
         - 'orhun/git-cliff-action@v4.9.1'
         - 'oven-sh/setup-bun@v2.2.0'
         - 'ruby/setup-ruby@v1.338.0'
         - 'softprops/action-gh-release@v2.6.2'
+    '.github/workflows/companion-ios-release.yml':
+        - 'actions/cache@v4.3.0'
+        - 'actions/checkout@v4.4.0'
+        - 'orhun/git-cliff-action@v4.9.1'
+        - 'oven-sh/setup-bun@v2.2.0'
+        - 'ruby/setup-ruby@v1.338.0'
     '.github/workflows/linux-publish.yml':
         - 'actions/checkout@v4.4.0'
-        - 'snapcore/action-publish@v1.2.0'
     '.github/workflows/release.yml':
         - 'actions/cache@v4.3.0'
         - 'actions/checkout@v4.4.0'
@@ -84,7 +87,7 @@ dependencies:
         repo_id: 192625955
     'dtolnay/rust-toolchain@stable':
         ref: 'stable'
-        commit: 'sha1-b725eda525362e7cf34af9a7243cac1e3f01a7ec'
+        commit: 'sha1-e3de266d830a87de7ef0d2a8fd0427848d6e58f1'
         owner_id: 1940490
         repo_id: 260749683
     'dtolnay/rust-toolchain@v1':
@@ -127,11 +130,6 @@ dependencies:
         commit: 'sha1-3bdaa03e1ba6bf59a65f84a751d943d549a54e79'
         owner_id: 19532717
         repo_id: 861844373
-    'snapcore/action-publish@v1.2.0':
-        ref: 'v1.2.0'
-        commit: 'sha1-214b86e5ca036ead1668c79afb81e550e6c54d40'
-        owner_id: 19532717
-        repo_id: 861848811
     'softprops/action-gh-release@v2.6.2':
         ref: 'v2.6.2'
         commit: 'sha1-3bb12739c298aeb8a4eeaf626c5b8d85266b0e65'
